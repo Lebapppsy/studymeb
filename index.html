@@ -12,7 +12,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Crect width='180' height='180' rx='40' fill='%231f2d3d'/%3E%3Ctext x='90' y='122' font-family='Georgia,serif' font-size='104' font-weight='600' fill='%23F4F6F8' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E">
 <script>
 /* when the page is served from a site (not opened as a lone file), its companions sit next to it: the install description, the icon for phones, and the helper that keeps the program available with no connection */
-window.RECALL_BUILD = "2026-12-26.e4e066";
+window.RECALL_BUILD = "2026-12-26.349110";
 (function(){
   if (!/^https?:$/.test(location.protocol)) return;
   try{
@@ -210,11 +210,24 @@ svg.chart{width:100%;height:auto;display:block}
 @keyframes sypulse{50%{opacity:.25}}
 .qimg{cursor:zoom-in}
 .opt .qimg,.tprev img{cursor:inherit}
-#lightbox{position:fixed;inset:0;z-index:400;background:rgba(10,14,20,.94);overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:8px;cursor:zoom-out}
-#lightbox img{display:block;margin:auto;height:auto;max-width:none;border-radius:4px;background:#fff}
+#lightbox{position:fixed;inset:0;z-index:400;background:rgba(10,14,20,.94);overflow:auto;display:flex;align-items:flex-start;padding:8px;cursor:zoom-out;-webkit-overflow-scrolling:touch}
+#lightbox .lbx{position:fixed;top:10px;right:12px;width:38px;height:38px;border-radius:50%;border:none;background:rgba(255,255,255,.92);color:#111;font:600 18px/1 system-ui,sans-serif;cursor:pointer;box-shadow:0 1px 6px rgba(0,0,0,.35)}
+#lightbox img{display:block;margin:auto;flex:none;height:auto;max-width:none;border-radius:4px;background:#fff}
 /* pictures inside topic sheets */
 .tbody .para{margin-top:10px} .fig{margin:16px 0 6px;max-width:760px} .fig .figcap{font-size:13.5px;line-height:1.45;margin-bottom:7px}
 .fig .qimg{margin:0 0 5px;max-height:480px;background:#fff} .fig .noimg{margin:0 0 5px} .figsrc{font-size:11.5px;line-height:1.35;color:var(--ink-faint)}
+/* the action row repeated right under the answer */
+.toolbar.top{margin-top:14px;padding-top:0;border-top:none;padding-bottom:12px;border-bottom:1px solid var(--line)}
+/* topic sheets: language switch, English twin, tables section */
+.langsw{display:inline-flex;border:1px solid var(--line-strong);border-radius:999px;overflow:hidden;margin:2px 0 10px}
+.langsw button{border:none;background:transparent;padding:5px 13px;font:inherit;font-size:12.5px;color:var(--ink-soft);cursor:pointer}
+.langsw button.on{background:var(--indigo);color:#fff}
+.topic h4 .en{display:block;font-weight:500;font-size:13.5px;color:var(--ink-soft);margin-top:2px}
+ul.bi>li{margin-bottom:9px} ul.bi .en{color:var(--ink-soft);font-size:13.5px;line-height:1.45;margin-top:2px;padding-left:9px;border-left:2px solid var(--line-strong)}
+details.ttabs{margin:14px 0 4px;border-top:1px dashed var(--line);padding-top:4px}
+details.ttabs>summary{cursor:pointer;font-weight:600;font-size:13px;color:var(--indigo);padding:7px 0}
+details.ttabs .fig{margin:14px 0 18px;max-width:780px} details.ttabs .figcap{font-size:14px;margin-bottom:5px} details.ttabs .fig .qimg{max-height:none;border-color:var(--line-strong)}
+.fignote{font-size:13px;line-height:1.45;background:#fff7e0;border-left:3px solid #d9a400;color:#4a3b00;padding:6px 9px;margin:0 0 6px;border-radius:4px}
 
 </style>
 </head>
@@ -231,14 +244,15 @@ svg.chart{width:100%;height:auto;display:block}
 'use strict';
 
 const DAY = 86400000;
-const FORMAT_VERSION = 2;
+const FORMAT_VERSION = 3;          // 3: a topic sheet may carry an English version and a tables section; files of version 2 are still read
+const FORMATS_READ = [2, 3];
 const TYPES = ['single', 'kprim', 'card'];
 const CONFS = ['sure', 'two', 'guess'];
 const ORIGINS = ['exam', 'rewritten', 'options_added', 'open_to_mcq', 'answer_changed', 'own'];
 const LETTERS = 'ABCDEFGHIJKL';
 const ITEM_FIELDS = ['type', 'concept_id', 'topic_ids', 'stem', 'options', 'answer', 'explanation', 'pearls',
   'more', 'note', 'source', 'images', 'fixed_order'];
-const TOPIC_FIELDS = ['concept_id', 'title', 'points', 'body', 'images', 'sources'];
+const TOPIC_FIELDS = ['concept_id', 'title', 'points', 'body', 'images', 'sources', 'title_en', 'points_en', 'tables'];
 const DEFAULT_CFG = {
   newPerDay: 15,          // new questions offered per day
   maxReviews: 60,         // cap on retests per day
@@ -308,8 +322,13 @@ function normTopic(raw) {
       else sources.push({ title: str(s.title), url: str(s.url) });
     });
   }
-  return { reasons, value: { id, rev, concept_id, title, points: strList(raw.points, 'points', reasons), body: str(raw.body),
-    images: strList(raw.images, 'images', reasons), sources } };
+  const value = { id, rev, concept_id, title, points: strList(raw.points, 'points', reasons), body: str(raw.body),
+    images: strList(raw.images, 'images', reasons), sources };
+  /* optional: the same sheet in English, and the tables and drawings section. Left out when absent, so sheets without them are stored exactly as before. */
+  if (raw.title_en != null) value.title_en = str(raw.title_en);
+  if (raw.points_en != null) value.points_en = strList(raw.points_en, 'points_en', reasons);
+  if (raw.tables != null) value.tables = str(raw.tables);
+  return { reasons, value };
 }
 function normItem(raw) {
   const reasons = [];
@@ -352,7 +371,7 @@ function validatePack(doc, known) {
   const out = { fatal: null, meta: null, concepts: [], topics: [], items: [], retired: [], rejected: [] };
   if (!isObj(doc)) { out.fatal = 'The file is not a JSON object.'; return out; }
   if (doc.format !== 'qbank') { out.fatal = 'This is not a question database (format "qbank" expected).'; return out; }
-  if (doc.format_version !== FORMAT_VERSION) { out.fatal = 'Database format version ' + doc.format_version + ' is not supported by this app (expects ' + FORMAT_VERSION + ').'; return out; }
+  if (FORMATS_READ.indexOf(doc.format_version) < 0) { out.fatal = 'Database format version ' + doc.format_version + ' is not supported by this version of the program (it reads up to ' + FORMAT_VERSION + '). Update the program first.'; return out; }
   const bankRev = doc.bank_rev == null ? 1 : doc.bank_rev;
   if (!Number.isInteger(bankRev) || bankRev < 1) { out.fatal = 'bank_rev must be a whole number, 1 or more.'; return out; }
   out.meta = { bank_id: str(doc.bank_id) || 'bank', bank_rev: bankRev, title: str(doc.title), language: str(doc.language) };
@@ -1202,7 +1221,7 @@ function missingSheetPictures() {
   const miss = new Set();
   M.topics.forEach(t => {
     if (t._deleted) return;
-    (t.images || []).concat(C.imageRefs((t.body || '') + '\n' + (t.points || []).join('\n'))).forEach(n => { if (!M.images.has(n)) miss.add(n); });
+    (t.images || []).concat(C.imageRefs((t.body || '') + '\n' + (t.tables || '') + '\n' + (t.points || []).join('\n'))).forEach(n => { if (!M.images.has(n)) miss.add(n); });
   });
   return miss.size;
 }
@@ -2056,12 +2075,12 @@ function humanDur(ms) {
 function imgsHtml(names) { return (names || []).map(n => '<img class="qimg" data-img="' + esc(n) + '" alt="picture for this question">').join(''); }
 function fillImages(rootEl) {
   (rootEl || document).querySelectorAll('img[data-img]').forEach(img => {
-    if (img.getAttribute('src')) return;
+    if (img.getAttribute('src') || img.closest('details:not([open])')) return;       /* pictures in a closed section are fetched when it is opened */
     Mo.imageURL(img.dataset.img).then(u => {
       if (u) img.src = u;
       else {
         const d = document.createElement('div'), n = img.dataset.img; d.className = 'noimg';
-        d.textContent = 'Picture not on this device yet: ' + n + (n.indexOf('u-') === 0 ? ' (it arrives with the next sync)' : ' - load the picture file ' + (n.indexOf('fig-') === 0 ? 'qbank-images-sheets.json' : 'qbank-images.json') + ' in Data.');
+        d.textContent = 'Picture not on this device yet: ' + n + (n.indexOf('u-') === 0 ? ' (it arrives with the next sync)' : ' - load the picture file ' + (n.indexOf('tab-') === 0 ? 'qbank-images-tables (all its parts)' : n.indexOf('fig-') === 0 ? 'qbank-images-sheets.json' : 'qbank-images.json') + ' in Data.');
         img.replaceWith(d);
       }
     }).catch(() => {});
@@ -2097,11 +2116,22 @@ function syncDot() {
   return '<button class="sy sy-' + cls + '" data-act="go" data-tab="data" aria-label="Cloud sync: ' + esc(st.message) + '" title="Cloud sync: ' + esc(st.message) + '"><i></i></button>';
 }
 function safeRender() { if (!$('#modalBg') && !(U.sess && !U.sess.done)) render(); else renderTabs(); }
+/* a picture, enlarged: first fitted to the screen; a tap on it switches to full size (it can then be moved with the finger or the scroll bars), a tap outside or on the cross closes */
 function openLightbox(src) {
-  const d = document.createElement('div'); d.id = 'lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Picture, enlarged. Tap to close.');
+  const d = document.createElement('div'); d.id = 'lightbox'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Picture, enlarged. Tap the picture to zoom, tap outside to close.');
   const im = document.createElement('img'); im.src = src; im.alt = 'picture, enlarged';
-  im.onload = () => { im.style.width = Math.min(window.innerWidth - 16, Math.max(im.naturalWidth, Math.min(im.naturalWidth * 3, window.innerWidth - 16))) + 'px'; };
-  d.appendChild(im); d.addEventListener('click', () => d.remove()); document.body.appendChild(d);
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'lbx'; x.setAttribute('aria-label', 'Close'); x.textContent = 'x';
+  let zoom = false;
+  const fitW = () => Math.min(window.innerWidth - 16, Math.max(im.naturalWidth, Math.min(im.naturalWidth * 3, window.innerWidth - 16)));
+  const size = () => { const f = fitW(); im.style.width = (zoom ? Math.round(Math.max(im.naturalWidth, f * 2)) : f) + 'px'; im.style.cursor = zoom ? 'zoom-out' : 'zoom-in'; };
+  im.onload = size;
+  im.addEventListener('click', e => {
+    e.stopPropagation();
+    const r = im.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    zoom = !zoom; size();
+    const r2 = im.getBoundingClientRect(); d.scrollLeft += r2.left + fx * r2.width - e.clientX; d.scrollTop += r2.top + fy * r2.height - e.clientY;
+  });
+  d.appendChild(im); d.appendChild(x); d.addEventListener('click', () => d.remove()); document.body.appendChild(d);
 }
 function render() {
   renderTabs();
@@ -2117,7 +2147,7 @@ function render() {
     html = '<div class="empty"><h3>Something went wrong on this screen</h3><p class="muted">' + esc(err.message) + '</p><button class="btn primary" data-act="go" data-tab="study">Back to Study</button></div>';
     U.sess = null;
   }
-  v.innerHTML = html; fillImages(v);
+  v.innerHTML = html; fillImages(v); wireSheets(v);
   v.querySelectorAll('input[data-ind]').forEach(i => { i.indeterminate = true; });
 }
 ACT.go = el => { U.tab = el.dataset.tab; render(); window.scrollTo(0, 0); };
@@ -2265,26 +2295,63 @@ function qBody(it, v) {
   }
   return h + '</div>';
 }
-/* the free text of a sheet. A picture stays together with its caption (the line above it) and its "Source :" line (below). */
+/* the free text of a sheet. A picture stays together with its caption or title (the line above it), a note ("Suisse : ...") and its "Source :" line. */
 function bodyHtml(body) {
   return String(body || '').split(/\n{2,}/).map(block => {
     const lines = block.split('\n').filter(l => l.trim());
-    if (!new RegExp(C.IMG_TOKEN).test(block)) return '<div class="para">' + lines.map(l => /^Source\s?:/.test(l) ? '<span class="figsrc">' + fmt(l) + '</span>' : fmt(l)).join('<br>') + '</div>';
-    return '<div class="fig">' + lines.map(l => new RegExp('^' + C.IMG_TOKEN + '$').test(l.trim()) ? fmt(l.trim()) : '<div class="' + (/^Source\s?:/.test(l) ? 'figsrc' : 'figcap') + '">' + fmt(l) + '</div>').join('') + '</div>';
+    const cls = l => /^Source\s?:/.test(l) ? 'figsrc' : /^(Suisse|Attention)\s?:/.test(l) ? 'fignote' : 'figcap';
+    if (!new RegExp(C.IMG_TOKEN).test(block)) return '<div class="para">' + lines.map(l => cls(l) === 'figcap' ? fmt(l) : '<span class="' + cls(l) + '">' + fmt(l) + '</span>').join('<br>') + '</div>';
+    return '<div class="fig">' + lines.map(l => new RegExp('^' + C.IMG_TOKEN + '$').test(l.trim()) ? fmt(l.trim()) : '<div class="' + cls(l) + '">' + fmt(l) + '</div>').join('') + '</div>';
   }).join('');
+}
+/* a sheet is shown in French, in English, or both (each French point with its English twin under it) */
+const sheetLang = t => !(t.points_en && t.points_en.length) ? 'fr' : (M.ui.lang === 'fr' || M.ui.lang === 'en') ? M.ui.lang : 'both';
+function pointsHtml(t) {
+  const lang = sheetLang(t), en = t.points_en || [], li = p => '<li>' + fmt(p) + '</li>';
+  if (lang === 'fr') return t.points.length ? '<ul>' + t.points.map(li).join('') + '</ul>' : '';
+  if (lang === 'en') return '<ul>' + en.map(li).join('') + '</ul>';
+  let h = '<ul class="bi">';
+  for (let i = 0; i < Math.max(t.points.length, en.length); i++) h += '<li>' + (t.points[i] ? fmt(t.points[i]) : '') + (en[i] ? '<div class="en">' + fmt(en[i]) + '</div>' : '') + '</li>';
+  return h + '</ul>';
+}
+function tablesHtml(t) {
+  if (!t.tables) return '';
+  const n = C.imageRefs(t.tables).length;
+  return '<details class="ttabs"' + (M.ui.tabsOpen === false ? '' : ' open') + '><summary>UWorld tables and drawings from your notes (' + n + ')</summary><div class="sec-b tbody">' + bodyHtml(t.tables) + '</div></details>';
 }
 function topicHtml(t) {
   const src = (t.sources || []).map(s => (/^https?:\/\//i.test(s.url) ? '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.title) + '</a>' : esc(s.title))).join(' - ');
-  return '<div class="topic"><h4>' + esc(t.title) + '</h4>' + (t.points.length ? '<ul>' + t.points.map(p => '<li>' + fmt(p) + '</li>').join('') + '</ul>' : '') +
-    (t.body ? '<div class="sec-b tbody">' + bodyHtml(t.body) + '</div>' : '') + imgsHtml(t.images) + (src ? '<div class="tiny muted" style="margin-top:6px">Sources: ' + src + '</div>' : '') + '</div>';
+  const lang = sheetLang(t), ten = t.title_en || '';
+  const head = lang === 'en' && ten ? esc(ten) : esc(t.title) + (lang === 'both' && ten ? '<span class="en">' + esc(ten) + '</span>' : '');
+  return '<div class="topic" data-tid="' + esc(t.id) + '"><h4>' + head + '</h4>' + pointsHtml(t) +
+    (t.body ? '<div class="sec-b tbody">' + bodyHtml(t.body) + '</div>' : '') + imgsHtml(t.images) + tablesHtml(t) + (src ? '<div class="tiny muted" style="margin-top:6px">Sources: ' + src + '</div>' : '') + '</div>';
 }
+const langSwitch = () => '<div class="langsw" role="group" aria-label="Language of the topic sheets">' + [['fr', 'Fran\u00e7ais'], ['en', 'English'], ['both', 'Both']].map(x =>
+  '<button type="button" class="' + (((M.ui.lang === 'fr' || M.ui.lang === 'en') ? M.ui.lang : 'both') === x[0] ? 'on' : '') + '" data-act="lang" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>';
+/* after a screen is drawn: sections that open fetch their pictures; opening or closing a tables section is remembered */
+function wireSheets(rootEl) {
+  (rootEl || document).querySelectorAll('details').forEach(d => {
+    if (d.dataset.wired) return; d.dataset.wired = '1';
+    d.addEventListener('toggle', () => { if (d.open) fillImages(d); });
+    if (d.classList.contains('ttabs')) d.querySelector('summary').addEventListener('click', () => setTimeout(() => { Mo.saveUi({ tabsOpen: d.open }); }, 0));
+  });
+}
+ACT.lang = async el => {
+  await Mo.saveUi({ lang: el.dataset.v });
+  document.querySelectorAll('.langsw button').forEach(b => b.classList.toggle('on', b.dataset.v === el.dataset.v));
+  document.querySelectorAll('.topic[data-tid]').forEach(d => {
+    const t = M.topics.get(d.dataset.tid); if (!t) return;
+    const tmp = document.createElement('div'); tmp.innerHTML = topicHtml(t); d.replaceWith(tmp.firstChild);
+  });
+  fillImages(document); wireSheets(document);
+};
 /* everything shown under an answered question */
 function afterHtml(it, openMore) {
   const ctx = Mo.ctx(), tps = C.topicsOf(ctx, it);
   let h = '';
   if (it.explanation) h += '<div class="sec"><div class="sec-t">Explanation</div><div class="sec-b">' + fmt(it.explanation) + '</div></div>';
   if (it.pearls && it.pearls.length) h += '<div class="sec"><div class="sec-t">Clinical pearls</div><ul>' + it.pearls.map(p => '<li>' + fmt(p) + '</li>').join('') + '</ul></div>';
-  if (it.more || tps.length) h += '<div class="sec"><details class="more"' + (openMore ? ' open' : '') + '><summary>Further information</summary>' + tps.map(topicHtml).join('') +
+  if (it.more || tps.length) h += '<div class="sec"><details class="more"' + (openMore ? ' open' : '') + '><summary>Further information</summary>' + (tps.some(t => t.points_en && t.points_en.length) ? langSwitch() : '') + tps.map(topicHtml).join('') +
     (it.more ? '<div class="own">' + fmt(it.more) + '</div>' : '') + '</details></div>';
   if (it.note) h += '<div class="sec note"><div class="sec-t">Note</div><div class="sec-b">' + fmt(it.note) + '</div></div>';
   h += '<div class="metaline"><span>' + esc(C.conceptPath(ctx, it)) + '</span><span class="chip">' + esc(ORIGIN[it.origin] || it.origin) + '</span>' +
@@ -2315,11 +2382,12 @@ function viewQuestion() {
       '</div></div><div class="toolbar"><button class="btn sm ghost" data-act="sess-skip">Skip for now</button>' +
       '<button class="btn sm ghost' + (flagged ? ' on' : '') + '" data-act="flag" data-id="' + esc(it.id) + '">' + (flagged ? 'Flagged' : 'Flag') + '</button></div>';
   } else {
-    h += afterHtml(it, !res.sc.ok || res.ev.conf !== 'sure');
-    h += '<div class="toolbar"><button class="btn primary" data-act="next">' + (s.i + 1 >= s.ids.length ? 'Finish' : 'Next') + ' <kbd>Enter</kbd></button><span class="grow"></span>' +
+    const bar = top => '<div class="toolbar' + (top ? ' top' : '') + '"><button class="btn primary" data-act="next">' + (s.i + 1 >= s.ids.length ? 'Finish' : 'Next') + ' <kbd>Enter</kbd></button><span class="grow"></span>' +
       '<button class="btn sm ghost' + (flagged ? ' on' : '') + '" data-act="flag" data-id="' + esc(it.id) + '">' + (flagged ? 'Flagged' : 'Flag') + '</button>' +
       '<button class="btn sm ghost" data-act="edit" data-id="' + esc(it.id) + '">Edit</button>' +
       '<button class="btn sm ghost" data-act="mkcard" data-id="' + esc(it.id) + '">Make a card</button></div>';
+    /* the same row twice: right under the answer, for moving on without reading, and again at the end */
+    h += bar(true) + afterHtml(it, !res.sc.ok || res.ev.conf !== 'sure') + bar(false);
   }
   return h + '</div>';
 }
@@ -2776,6 +2844,9 @@ ACT['topic-edit'] = el => {
     '<div class="field"><label>Sub-concept</label><select id="tpConcept">' + conceptOptions(d.concept_id) + '</select></div>' +
     '<div class="field"><label>High-yield points - one per line</label><textarea id="tpPoints" rows="7">' + esc(d.points.join('\n')) + '</textarea><div class="tprev"></div></div>' +
     '<div class="field"><label>More text - pictures can be pasted here</label><textarea id="tpBody" rows="4">' + esc(d.body || '') + '</textarea><div class="tprev"></div></div>' +
+    '<div class="field"><label>Title in English</label><input type="text" id="tpTitleEn" value="' + esc(d.title_en || '') + '"></div>' +
+    '<div class="field"><label>Points in English - one per line, in the same order as above</label><textarea id="tpPointsEn" rows="6">' + esc((d.points_en || []).join('\n')) + '</textarea></div>' +
+    '<div class="field"><label>Tables and drawings - one block per picture: title line, an optional line starting with "Suisse :", then the picture; blocks separated by an empty line</label><textarea id="tpTables" rows="4">' + esc(d.tables || '') + '</textarea><div class="tprev"></div></div>' +
     '<div class="field"><label>Sources - one per line, as: title | address</label><textarea id="tpSources" rows="2">' + esc((d.sources || []).map(s => s.title + (s.url ? ' | ' + s.url : '')).join('\n')) + '</textarea></div>' +
     '</div><div class="mfoot">' + (id ? '<button class="btn sm danger" data-act="topic-del" data-id="' + esc(id) + '">Delete</button>' : '') + '<span class="grow"></span><button class="btn ghost" data-act="topics">Cancel</button><button class="btn primary" data-act="topic-save">Save</button></div>', true);
   refreshPreviews();
@@ -2784,6 +2855,9 @@ ACT['topic-save'] = async () => {
   const e = U.ed, lines = idn => document.getElementById(idn).value.split('\n').map(x => x.trim()).filter(Boolean);
   const draft = { title: $('#tpTitle').value, concept_id: $('#tpConcept').value, points: lines('tpPoints'), body: $('#tpBody').value, images: e.d.images || [],
     sources: lines('tpSources').map(x => { const p = x.split('|'); return { title: p[0].trim(), url: (p[1] || '').trim() }; }) };
+  /* the optional fields are only stored when they hold something, or when the sheet already had them (so that they can be emptied) */
+  const opt = (k, v, empty) => { if (!empty || e.d[k] != null) draft[k] = v; };
+  opt('title_en', $('#tpTitleEn').value.trim(), !$('#tpTitleEn').value.trim()); opt('points_en', lines('tpPointsEn'), !lines('tpPointsEn').length); opt('tables', $('#tpTables').value.trim(), !$('#tpTables').value.trim());
   const r = await Mo.saveTopic(e.id, draft);
   if (!r.ok) { toast(r.reasons.join(' - ')); return; }
   toast('Topic sheet saved.'); openTopics();
@@ -2828,12 +2902,12 @@ function viewData() {
     '<div class="card pad"><h3>1. Program</h3><dl class="kv"><dt>Version</dt><dd>' + esc(window.RECALL_BUILD || 'development') + '</dd><dt>Running as</dt><dd>' + where + '</dd><dt>Saving</dt><dd>' +
       (window.Store.status.persistent ? 'On this device, after every answer' : '<b style="color:#b91c1c">Not saving: this browser gives the page no storage. Save a progress file before closing.</b>') + '</dd></dl></div>' +
     '<div class="card pad"><h3>2. Question bank</h3>' + (b ? '<dl class="kv"><dt>Title</dt><dd>' + esc(b.title || b.bank_id) + '</dd><dt>Version</dt><dd>' + b.bank_rev + '</dd>' +
-        '<dt>Questions</dt><dd>' + nq + ' (' + nk + ' K-prim)' + (hold ? ' - ' + hold + ' waiting for their picture' : '') + '</dd><dt>Pictures</dt><dd>' + M.images.size + ' on this device' + (missPics ? ' - <b>' + missPics + ' of the topic sheets missing</b>: load qbank-images-sheets.json' : '') + (hold ? ' - load qbank-images.json for the picture questions' : '') + '</dd><dt>Topic sheets</dt><dd>' + Array.from(M.topics.values()).filter(t => !t._deleted).length + '</dd>' +
+        '<dt>Questions</dt><dd>' + nq + ' (' + nk + ' K-prim)' + (hold ? ' - ' + hold + ' waiting for their picture' : '') + '</dd><dt>Pictures</dt><dd>' + M.images.size + ' on this device' + (missPics ? ' - <b>' + missPics + ' of the topic sheets missing</b>: load qbank-images-sheets.json and the qbank-images-tables files' : '') + (hold ? ' - load qbank-images.json for the picture questions' : '') + '</dd><dt>Topic sheets</dt><dd>' + Array.from(M.topics.values()).filter(t => !t._deleted).length + '</dd>' +
         '<dt>My cards</dt><dd>' + nc + '</dd><dt>My changes</dt><dd>' + plural(edited, 'question') + ' edited, ' + own + ' of my own</dd></dl>'
-      : '<p class="muted">No bank on this device yet. Load qbank.json together with the two picture files (qbank-images.json for the questions, qbank-images-sheets.json for the topic sheets): all three can be selected at once. Or sign in to cloud sync above.</p>') +
+      : '<p class="muted">No bank on this device yet. Load qbank.json together with the picture files (qbank-images.json for the questions, qbank-images-sheets.json and qbank-images-tables-1, -2 ... for the topic sheets): all of them can be selected at once. Or sign in to cloud sync above.</p>') +
       '<div class="divider"></div><div class="row">' + loader('Load a bank or picture file', !b) +
       '<button class="btn" data-act="exp-edits"' + (M.edits.size ? '' : ' disabled') + '>Export my changes</button><button class="btn" data-act="exp-bank"' + (M.items.size ? '' : ' disabled') + '>Export the whole bank</button></div>' +
-      '<p class="tiny muted" style="margin:10px 0 0">A bank file adds or updates questions and topic sheets; it is checked completely before anything is stored, and if one record is wrong nothing is changed. A newer bank is loaded the same way, over the one you study: your answers, flags, cards and edits stay, and with cloud sync on the other devices receive it by themselves. Picture files (qbank-images.json for the questions, qbank-images-sheets.json for the topic sheets, or loose pictures matched by file name) can be loaded at any time, before or after the bank, on every device. "Export my changes" is the small file to send when your edits should be built into the next version of the bank.</p></div>' +
+      '<p class="tiny muted" style="margin:10px 0 0">A bank file adds or updates questions and topic sheets; it is checked completely before anything is stored, and if one record is wrong nothing is changed. A newer bank is loaded the same way, over the one you study: your answers, flags, cards and edits stay, and with cloud sync on the other devices receive it by themselves. Picture files (qbank-images.json for the questions, qbank-images-sheets.json and the numbered qbank-images-tables files for the topic sheets, or loose pictures matched by file name) can be loaded at any time, before or after the bank, on every device. "Export my changes" is the small file to send when your edits should be built into the next version of the bank.</p></div>' +
     '<div class="card pad"><h3>3. My progress</h3><dl class="kv"><dt>Answers recorded</dt><dd>' + M.events.length + '</dd></dl>' +
       '<div class="divider"></div><div class="row"><button class="btn primary" data-act="backup">Save my progress file</button>' + loader('Load a progress file', false) + '<button class="btn" data-act="rebuild">Recompute the schedule</button><button class="btn danger" data-act="reset-all">Erase all progress</button></div>' +
       '<p class="tiny muted" style="margin:10px 0 0">The progress file holds your answers, your mistake log, flags, edits, cards, settings and the pictures you pasted (not the bank). Loading it on any device adds what is missing there. With cloud sync on you do not need it day to day; keep one from time to time as a spare copy.</p></div>' +
@@ -2995,16 +3069,20 @@ async function nearbyFiles() {
   if (!/^https?:$/.test(location.protocol)) return;
   const near = Object.assign({}, M.ui.near || {});
   if (M.bank && !Object.keys(near).length) return;          /* the bank came another way (a loaded file, or the cloud): do not go looking */
-  for (const name of ['qbank.json', 'qbank-images.json', 'qbank-images-sheets.json']) {
+  /* the pictures of the tables come in numbered parts: qbank-images-tables-1.json, -2 ... up to the first number that is not there */
+  const base = ['qbank.json', 'qbank-images.json', 'qbank-images-sheets.json'];
+  for (let k = 0; k < base.length + 20; k++) {
+    const part = k >= base.length, name = part ? 'qbank-images-tables-' + (k - base.length + 1) + '.json' : base[k];
     try {
       /* a picture pack that is not there is looked for once per version of the bank file, not at every opening */
       const gone = 'absent|' + (near['qbank.json'] || '');
-      if (name !== 'qbank.json' && near[name] === gone) continue;
-      /* the picture file of the topic sheets is only looked for when sheets are waiting for pictures (or to see whether a file loaded before has changed) */
-      if (name === 'qbank-images-sheets.json' && !near[name] && !Mo.missingSheetPictures()) continue;
+      if (name !== 'qbank.json' && near[name] === gone) { if (part) break; continue; }
+      /* the picture files of the topic sheets are only looked for when sheets are waiting for pictures (or to see whether a file loaded before has changed) */
+      if (k >= 2 && !near[name] && !Mo.missingSheetPictures()) { if (part) break; continue; }
       const h = await fetch(name, { method: 'HEAD', cache: 'no-store' });
       if (!h.ok) { if (name === 'qbank.json') break;                /* no bank file here: do not look for its picture pack either */
-        if (h.status === 404) { near[name] = gone; await Mo.saveUi({ near }); } continue; }
+        if (h.status === 404) { near[name] = gone; await Mo.saveUi({ near }); }
+        if (part) break; continue; }
       const tag = [h.headers.get('etag'), h.headers.get('last-modified'), h.headers.get('content-length')].join('|');
       if (near[name] === tag) continue;
       if (name === 'qbank.json' && !M.bank) { $('#view').innerHTML = '<div class="empty"><h3>Preparing the question bank...</h3><p class="muted">This happens once.</p></div>'; }
@@ -3019,7 +3097,7 @@ async function nearbyFiles() {
   }
   safeRender();
 }
-window.RecallUI = { U, render, startSession, topicHtml, fillImages };
+window.RecallUI = { U, render, startSession, topicHtml, fillImages, wireSheets };
 })();
 
 </script>
