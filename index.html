@@ -12,7 +12,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Crect width='180' height='180' rx='40' fill='%231f2d3d'/%3E%3Ctext x='90' y='122' font-family='Georgia,serif' font-size='104' font-weight='600' fill='%23F4F6F8' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E">
 <script>
 /* when the page is served from a site (not opened as a lone file), its companions sit next to it: the install description, the icon for phones, and the helper that keeps the program available with no connection */
-window.RECALL_BUILD = "2026-12-24.c2f53c";
+window.RECALL_BUILD = "2026-12-26.e4e066";
 (function(){
   if (!/^https?:$/.test(location.protocol)) return;
   try{
@@ -212,6 +212,9 @@ svg.chart{width:100%;height:auto;display:block}
 .opt .qimg,.tprev img{cursor:inherit}
 #lightbox{position:fixed;inset:0;z-index:400;background:rgba(10,14,20,.94);overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:8px;cursor:zoom-out}
 #lightbox img{display:block;margin:auto;height:auto;max-width:none;border-radius:4px;background:#fff}
+/* pictures inside topic sheets */
+.tbody .para{margin-top:10px} .fig{margin:16px 0 6px;max-width:760px} .fig .figcap{font-size:13.5px;line-height:1.45;margin-bottom:7px}
+.fig .qimg{margin:0 0 5px;max-height:480px;background:#fff} .fig .noimg{margin:0 0 5px} .figsrc{font-size:11.5px;line-height:1.35;color:var(--ink-faint)}
 
 </style>
 </head>
@@ -244,7 +247,8 @@ const DEFAULT_CFG = {
   retireAfter: 2,         // "right and sure" on this many different days retires a question
   gaps: { wrong: 2, guess: 4, two: 10, sure: 25 },   // days until the retest
   retention: 0.9,         // FSRS target for own cards
-  seed: 0                 // fixes the order in which new questions are introduced
+  seed: 0,                // fixes the order in which new questions are introduced
+  cloudPics: true         // with cloud sync: the bank's pictures are kept in the cloud too (off: each device loads the picture files)
 };
 
 /* ---------- small helpers ---------- */
@@ -1170,14 +1174,37 @@ function dataUrlToBlob(u) {
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return new Blob([arr], { type: m[1] || 'application/octet-stream' });
 }
+async function sameBlob(a, b) {
+  try {
+    if (!a || !b || a.size !== b.size) return false;
+    const x = new Uint8Array(await a.arrayBuffer()), y = new Uint8Array(await b.arrayBuffer());
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  } catch (e) { return false; }
+}
 async function addImages(list, remote) {   // [{ name, blob }]
+  let same = 0;
+  if (!remote) {      /* a picture this device already holds, byte for byte, is left alone: nothing to store and nothing to send to the cloud again */
+    const fresh = [];
+    for (const x of list) { if (M.images.has(x.name) && await sameBlob(await S.get('images', x.name), x.blob)) same++; else fresh.push(x); }
+    list = fresh;
+  }
   const ops = list.map(x => ({ s: 'images', k: x.name, v: x.blob }));
-  if (!(await persist(ops, remote))) return { ok: false, kind: 'images', fatal: 'The pictures could not be saved on this device (' + M.saveError + ').' };
+  if (ops.length && !(await persist(ops, remote))) return { ok: false, kind: 'images', fatal: 'The pictures could not be saved on this device (' + M.saveError + ').' };
   let released = 0;
   const before = new Set(); M.items.forEach(it => { if (it._hold) before.add(it.id); });
   list.forEach(x => { M.images.add(x.name); const u = M.urls.get(x.name); if (u && root.URL) { URL.revokeObjectURL(u); M.urls.delete(x.name); } });
   before.forEach(id => { const it = buildItem(id); if (it && !it._hold) released++; });
-  return { ok: true, kind: 'images', added: list.length, released };
+  return { ok: true, kind: 'images', added: list.length, same, released };
+}
+/* pictures the topic sheets refer to that are not on this device */
+function missingSheetPictures() {
+  const miss = new Set();
+  M.topics.forEach(t => {
+    if (t._deleted) return;
+    (t.images || []).concat(C.imageRefs((t.body || '') + '\n' + (t.points || []).join('\n'))).forEach(n => { if (!M.images.has(n)) miss.add(n); });
+  });
+  return miss.size;
 }
 async function imageURL(name) {
   if (M.urls.has(name)) return M.urls.get(name);
@@ -1501,7 +1528,7 @@ async function applyRemote(rows) {
       if (d && typeof d === 'object' && r.t > (M.cfgT || 0)) { M.cfg = C.mergeCfg(d); M.cfgT = r.t; ops.push({ s: 'kv', k: 'cfg', v: M.cfg }, { s: 'kv', k: 'cfgT', v: M.cfgT }); out.cfg = true; }
       else if ((M.cfgT || 0) > r.t) out.requeue.push('kv:cfg');
     } else if (r.kind === 'im') {
-      if (!M.images.has(r.id) || r.t > (M.imgT[r.id] || 1)) out.images.push({ name: r.id, t: r.t, path: (d && d.path) || '' });
+      if (!M.images.has(r.id) || r.t > (M.imgT[r.id] || 1)) out.images.push({ name: r.id, t: r.t, path: (d && d.path) || '', bytes: (d && +d.bytes) || 0 });
     } else if (r.kind === 'bk') out.bank = r;
   });
   out.events = add.length;
@@ -1513,7 +1540,7 @@ async function applyRemote(rows) {
   return out;
 }
 
-const api = { setQueue, bankSig, baseBank, allKeys, localRows, noteImageTimes, applyRemote, M, init, ctx, live, plain, loadPack, loadDoc, addImages, imageURL, answer, gradeCard, saveUi, userImageNames, setFlag, resetProgress, rebuild, setCfg,
+const api = { setQueue, bankSig, baseBank, allKeys, localRows, noteImageTimes, applyRemote, M, init, ctx, live, plain, loadPack, loadDoc, addImages, missingSheetPictures, imageURL, answer, gradeCard, saveUi, userImageNames, setFlag, resetProgress, rebuild, setCfg,
   resetAllProgress, saveItem, saveTopic, setDeleted, revert, acceptStale, exportEdits, importEdits, exportBank, backup, restore };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 root.Model = api;
@@ -1534,6 +1561,10 @@ root.Model = api;
        remembers the last number it has seen and asks for more.
    Nothing here can lose an answer: answers are only ever added,
    and the schedule is recomputed from them.
+   Records never wait for a file: when the cloud does not take a
+   picture or the bank file (no room, file too large), that file
+   stays on this device, the rest still goes, and the other
+   devices can load the same file directly (Data).
    ============================================================ */
 (function (root) {
 'use strict';
@@ -1542,11 +1573,12 @@ const S = root.Store || require('./store.js');
 const Mo = root.Model || require('./model.js');
 const M = Mo.M;
 const BUCKET = 'recall', TABLE = 'recall_rows', PAGE = 1000, CHUNK = 300;
+const LOT = 30, WAIT = 3600000;      /* pictures go up in lots; after a refusal the files are tried again an hour later, or at once with "Sync now" */
 let GRACE = 15000;      /* rows younger than this are asked for again at the next sync (see run) */
 
 let conf = null;      /* { url, key, email, user_id, session: { access_token, refresh_token, exp }, cursor, last, remoteBank } */
 let busy = null, again = false, timer = null, refreshing = null;
-const state = { status: 'off', message: 'Not connected', email: '', last: 0, pending: 0, progress: '', result: null };
+const state = { status: 'off', message: 'Not connected', email: '', last: 0, pending: 0, held: 0, heldWhy: '', progress: '', result: null };
 const listeners = [];
 function emit() { listeners.forEach(f => { try { f(state); } catch (e) { /* a listener must never break sync */ } }); }
 function set(status, message, progress) { state.status = status; state.message = message; state.progress = progress || ''; state.email = (conf && conf.email) || ''; state.last = (conf && conf.last) || 0; emit(); }
@@ -1561,6 +1593,7 @@ function explain(status, text, where) {
   const code = (j && (j.code || j.error_code || j.statusCode)) || '';
   if (/PGRST205|42P01/.test(code) || /recall_rows.*(schema cache|does not exist)/i.test(msg)) return fail('setup', 'The setup script has not been run in this Supabase project yet (the table recall_rows is missing).', status);
   if (/PGRST202/.test(code) || /recall_stats/i.test(msg)) return fail('setup', 'The setup script has not been run in this Supabase project yet (the function recall_stats is missing).', status);
+  if (status === 402) return fail('restricted', 'This Supabase project is restricted for now: it went over what its plan allows (file space or traffic). Nothing is lost: your work stays on this device and is sent when the project works again. Until then, load the bank and picture files directly on each device (Data).', status);
   if (/bucket not found/i.test(msg)) return fail('setup', 'The setup script has not been run in this Supabase project yet (the file folder "recall" is missing).', status);
   if (/row-level security|42501|permission denied/i.test(msg + code)) return fail('denied', 'The project refused the request (' + msg + '). Run the setup script again.', status);
   return fail('server', where + ': ' + String(msg).slice(0, 200), status);
@@ -1648,11 +1681,18 @@ async function pool(list, size, fn) {
 
 /* ---------- settings kept on this device ---------- */
 async function save() { await S.write([{ s: 'kv', k: 'sync', v: conf }]); }
+/* what waits to be sent; files the cloud did not take are counted apart ("held") while they wait for their next try */
+async function tally() {
+  const keys = signedIn() ? await S.keys('outbox') : [];
+  const waiting = !!conf && (conf.fileWait || 0) > Date.now();
+  let held = 0; if (waiting) keys.forEach(k => { const p = k.slice(0, 3); if (p === 'im:' || p === 'bk:') held++; });
+  state.held = held; state.heldWhy = held ? (conf.fileWhy || '') : ''; state.pending = keys.length - held;
+}
 async function load() {
   conf = (await S.get('kv', 'sync')) || null;
   Mo.setQueue(signedIn());
   M.onLocalChange = () => { state.pending++; emit(); schedule(30000); };
-  state.pending = signedIn() ? (await S.keys('outbox')).length : 0;
+  await tally();
   if (!conf) set('off', 'Not connected');
   else if (!conf.session) set('signedout', 'Signed out');
   else set('idle', conf.last ? 'Synced' : 'Signed in');
@@ -1692,9 +1732,9 @@ async function signUp(url, key, email, password) {
 async function signOut() {
   if (timer) { clearTimeout(timer); timer = null; }
   if (signedIn()) { try { await authPost('/auth/v1/logout', {}, conf.session.access_token); } catch (e) { /* best effort */ } }
-  if (conf) { conf.session = null; conf.cursor = 0; conf.remoteBank = ''; conf.remoteBankPath = ''; await save(); }
+  if (conf) { conf.session = null; conf.cursor = 0; conf.remoteBank = ''; conf.remoteBankPath = ''; conf.fileWait = 0; conf.fileWhy = ''; await save(); }
   await S.write([{ s: 'outbox', clear: true }]);
-  Mo.setQueue(false); state.pending = 0; set('signedout', 'Signed out');
+  Mo.setQueue(false); state.pending = 0; state.held = 0; state.heldWhy = ''; set('signedout', 'Signed out');
 }
 
 /* ---------- one sync run ---------- */
@@ -1714,18 +1754,38 @@ async function serverCleanup(resetIds, dead) {
   }
   for (let i = 0; i < dead.length; i += 60) await call('DELETE', '/rest/v1/' + TABLE + '?kind=eq.ev&id=' + inList(dead.slice(i, i + 60)), undefined, undefined, 'Erasing in the cloud failed');
 }
-async function sendPictures(rows, res) {
-  let done = 0; const sent = {}, paths = {};
-  await pool(rows, 3, async r => {
-    const blob = await S.get('images', r.id);
-    if (blob) {
+const ownPic = name => name.indexOf('u-') === 0;        /* pasted by the user; every other picture belongs to the bank and also exists in its picture files */
+const tooBig = e => e.status === 413 || /too large|maximum allowed size|exceeded the maximum/i.test(e.message || '');
+const brief = e => String(e.message || e).replace(/^Sending a file failed: /, '').replace(/\.$/, '');
+/* Sends pictures in lots. Each lot is recorded in the cloud and leaves the outbox before the next one starts, so a long
+   upload that is cut off goes on where it stopped. A picture the cloud does not take stays on this device and is noted
+   in "out"; after three refusals (other than "this file is too large") the rest is left for a later try. */
+async function sendPictures(rows, res, stamps, out) {
+  let done = 0;
+  for (let i = 0; i < rows.length && !out.stop; i += LOT) {
+    const lot = rows.slice(i, i + LOT), sent = {}, paths = {}, ok = [];
+    await pool(lot, 3, async r => {
+      if (out.stop) return;
+      const blob = await S.get('images', r.id);
+      if (!blob) { r.gone = true; return; }
       const path = 'img/' + Math.round(r.t) + '-' + r.id, old = M.imgP[r.id];
-      await putFile(path, blob, blob.type); r.data = { bytes: blob.size || 0, type: blob.type || '', path }; sent[r.id] = r.t; paths[r.id] = path; res.picturesUp++;
+      try { await putFile(path, blob, blob.type); }
+      catch (e) {
+        if (e.kind !== 'server') throw e;              /* no connection, signed out, project not set up or restricted: the run stops and says so */
+        out.refused++; out.why = brief(e); if (!tooBig(e) && ++out.strikes >= 3) out.stop = true;
+        return;
+      }
+      r.data = { bytes: blob.size || 0, type: blob.type || '', path }; r.up = true; sent[r.id] = r.t; paths[r.id] = path; ok.push(r); res.picturesUp++;
       if (old && old !== path) dropFile(old);
-    } else r.skip = true;
-    set('syncing', 'Syncing...', 'Sending pictures ' + (++done) + ' / ' + rows.length);
-  });
-  return { sent, paths };
+      set('syncing', 'Syncing...', 'Sending pictures ' + (++done) + ' / ' + rows.length);
+    });
+    if (!ok.length) continue;
+    await pushRows(ok); res.pushed += ok.length;
+    await Mo.noteImageTimes(sent, paths);
+    const del = [];
+    for (const r of ok) { const k = 'im:' + r.id; if (stamps[k] != null && (await S.get('outbox', k)) === stamps[k]) del.push({ s: 'outbox', k, del: true }); }
+    if (del.length) await S.write(del);
+  }
 }
 async function fetchPictures(list, res) {
   const want = new Map(); list.forEach(x => want.set(x.name, x));
@@ -1759,7 +1819,7 @@ async function reconcileEvents(res) {
   res.reconciled = { up: up.length, down: down.length, dead: dead.length };
 }
 async function run(opts) {
-  const res = { ok: true, full: false, pulled: 0, pushed: 0, picturesUp: 0, picturesDown: 0, picturesMissing: 0, bank: '', changed: false };
+  const res = { ok: true, full: false, pulled: 0, pushed: 0, picturesUp: 0, picturesDown: 0, picturesMissing: 0, picturesSame: 0, picturesKept: 0, bankKept: false, bank: '', changed: false, warn: [] };
   set('syncing', 'Syncing...');
   try {
     const full = !conf.cursor || !!opts.full; res.full = full;
@@ -1794,10 +1854,18 @@ async function run(opts) {
     }
     conf.remoteBank = remoteSig; if (bankRow && bankRow.data) conf.remoteBankPath = bankRow.data.path || '';
 
-    /* 3. pictures this device lacks */
-    if (wantPics.length) await fetchPictures(wantPics, res);
+    /* 3. pictures this device lacks. A picture it already holds with the same size as the cloud's copy came from the same
+          picture file (loaded here directly): it is neither fetched nor sent again. */
+    const fetchPics = [], sameT = {}, sameP = {}, sameDrop = [];
+    for (const w of wantPics) {
+      const have = w.bytes && M.images.has(w.name) ? await S.get('images', w.name) : null;
+      if (have && have.size === w.bytes) { sameT[w.name] = w.t; sameP[w.name] = w.path || ('img/' + w.name); sameDrop.push({ s: 'outbox', k: 'im:' + w.name, del: true }); res.picturesSame++; }
+      else fetchPics.push(w);
+    }
+    if (sameDrop.length) { await Mo.noteImageTimes(sameT, sameP); await S.write(sameDrop); }
+    if (fetchPics.length) await fetchPictures(fetchPics, res);
 
-    /* 4. send what this device has and the cloud lacks */
+    /* 4. send what this device has and the cloud lacks. Records never wait for a file. */
     let keys, stamps = {};
     const box = await S.all('outbox'); box.forEach(o => { stamps[o.key] = o.value; });
     if (full) {
@@ -1805,24 +1873,48 @@ async function run(opts) {
     } else keys = Array.from(new Set(box.map(o => o.key).concat(requeue)));
     let rows = Mo.localRows(keys.filter(k => k !== 'bk:bank'), stamps);
     if (full) rows = rows.filter(r => { const k = r.kind + ':' + r.id; if (!remote.has(k)) return true; return r.kind !== 'ev' && r.kind !== 'im' && r.t > remote.get(k); });
-    const pics = rows.filter(r => r.kind === 'im');
+    const keep = new Set(), out = { refused: 0, why: '', strikes: 0, stop: false };
+    const patient = (conf.fileWait || 0) > Date.now() && !opts.retry;      /* files were refused a short while ago: not at every sync again */
+    const mine = rows.filter(r => r.kind === 'im' && ownPic(r.id)), bankPics = rows.filter(r => r.kind === 'im' && !ownPic(r.id)), recs = rows.filter(r => r.kind !== 'im');
+    /* a. pictures you pasted yourself: your cards and notes point to them, so they go before the records */
+    if (mine.length) await sendPictures(mine, res, stamps, out);
+    /* b. answers, edits, cards, flags, settings */
+    if (recs.length) { set('syncing', 'Syncing...', 'Sending ' + recs.length + ' record' + (recs.length === 1 ? '' : 's')); await pushRows(recs); res.pushed += recs.length; }
+    /* c. the bank file */
     if (M.bank && localSig && localSig !== conf.remoteBank && !res.bankError) {
-      set('syncing', 'Syncing...', 'Sending the question bank');
-      const path = 'bank/' + localSig + '.json', old = conf.remoteBankPath, brow = Mo.localRows(['bk:bank']);
-      await putFile(path, new Blob([JSON.stringify(Mo.baseBank())], { type: 'application/json' }), 'application/json');
-      brow[0].data.path = path; await pushRows(brow);
-      if (old && old !== path) dropFile(old);
-      conf.remoteBank = localSig; conf.remoteBankPath = path; res.bank = res.bank ? res.bank + ', merged and sent' : 'sent'; await save();
+      if (patient) keep.add('bk:bank');
+      else {
+        set('syncing', 'Syncing...', 'Sending the question bank');
+        const path = 'bank/' + localSig + '.json', old = conf.remoteBankPath, brow = Mo.localRows(['bk:bank']);
+        const file = new Blob([JSON.stringify(Mo.baseBank())], { type: 'application/json' });
+        let took = true;
+        try { await putFile(path, file, 'application/json'); }
+        catch (e) { if (e.kind !== 'server') throw e; took = false; keep.add('bk:bank'); out.refused++; out.why = brief(e); res.bankKept = true; }
+        if (took) {
+          brow[0].data.path = path; brow[0].data.bytes = file.size; await pushRows(brow);
+          if (old && old !== path) dropFile(old);
+          conf.remoteBank = localSig; conf.remoteBankPath = path; res.bank = res.bank ? res.bank + ', merged and sent' : 'sent'; await save();
+        }
+      }
     }
-    let sentPics = { sent: {}, paths: {} };
-    if (pics.length) sentPics = await sendPictures(pics, res);
-    rows = rows.filter(r => !r.skip);
-    if (rows.length) { set('syncing', 'Syncing...', 'Sending ' + rows.length + ' record' + (rows.length === 1 ? '' : 's')); await pushRows(rows); res.pushed += rows.length; }
-    if (Object.keys(sentPics.sent).length) await Mo.noteImageTimes(sentPics.sent, sentPics.paths);
+    /* d. the bank's pictures, unless the account keeps them out of the cloud (Data) */
+    const cloudPics = M.cfg.cloudPics !== false;
+    if (bankPics.length && cloudPics && !patient && !out.stop) await sendPictures(bankPics, res, stamps, out);
+    const unsent = mine.concat(cloudPics ? bankPics : []).filter(r => !r.up && !r.gone), note = [];
+    unsent.forEach(r => { const k = 'im:' + r.id; keep.add(k); if (stamps[k] == null) note.push({ s: 'outbox', k, v: Date.now() }); });
+    if (res.bankKept && stamps['bk:bank'] == null) note.push({ s: 'outbox', k: 'bk:bank', v: Date.now() });
+    if (note.length) await S.write(note);
+    res.picturesKept = unsent.length;
+    if (out.refused) { if (!patient) conf.fileWait = Date.now() + WAIT; conf.fileWhy = out.why; }      /* a run that was already waiting does not push the next full try further away */
+    else if (!keep.size) { conf.fileWait = 0; conf.fileWhy = ''; }
+    if (out.refused && (unsent.length || res.bankKept)) {
+      const what = [res.bankKept ? 'the question bank file' : '', unsent.length ? unsent.length + ' picture' + (unsent.length === 1 ? '' : 's') : ''].filter(Boolean).join(' and ');
+      res.warn.push('the cloud did not take ' + what + ' (' + out.why + '). ' + (unsent.length + (res.bankKept ? 1 : 0) === 1 ? 'It stays' : 'They stay') + ' on this device: load the same file on your other devices');
+    }
     await serverCleanup(keys.filter(k => k.slice(0, 3) === 'rs:').map(k => k.slice(3)), dead);
     /* what was sent leaves the outbox, unless it changed again in the meantime */
     const nowBox = await S.all('outbox'), del = [];
-    nowBox.forEach(o => { if (stamps[o.key] === o.value) del.push({ s: 'outbox', k: o.key, del: true }); });
+    nowBox.forEach(o => { if (stamps[o.key] === o.value && !keep.has(o.key)) del.push({ s: 'outbox', k: o.key, del: true }); });
     if (del.length) await S.write(del);
 
     /* 5. cross-check: the cloud must hold exactly the answers this device holds */
@@ -1831,13 +1923,14 @@ async function run(opts) {
     if (after.ev !== M.events.length - pendingEv) await reconcileEvents(res);
 
     conf.last = Date.now(); await save();
-    state.pending = (await S.keys('outbox')).length;
+    await tally();
     res.changed = res.pulled > 0 || res.picturesDown > 0 || res.bank.indexOf('fetched') >= 0;
     state.result = res;
-    set('idle', res.bankError ? 'Synced, but ' + res.bankError : 'Synced');
+    if (res.bankError) res.warn.unshift(res.bankError);
+    set('idle', res.warn.length ? 'Synced, but ' + res.warn.join('; ') + '.' : 'Synced');
   } catch (e) {
     res.ok = false; res.error = e.message || String(e); res.kind = e.kind || 'error';
-    state.pending = await S.keys('outbox').then(k => k.length).catch(() => state.pending);
+    await tally().catch(() => {});
     if (e.kind === 'offline') set('offline', 'No connection. Your work is saved on this device and will be sent when the connection is back.');
     else if (e.kind === 'session') set('signedout', e.message);
     else set('error', e.message || String(e));
@@ -1870,7 +1963,21 @@ async function check() {
     await dropFile('check.txt');
     if (t !== 'ok') throw new Error('A test file was written but could not be read back.');
   });
-  if (tableOk) await step('This device', async () => { const n = (await S.keys('outbox')).length; return n + ' change' + (n === 1 ? '' : 's') + ' waiting to be sent'; });
+  if (tableOk) await step('Space used in the cloud', async () => {
+    let n = 0, bytes = 0, last = '';
+    for (;;) {
+      const rows = await getRows('select=id,data&kind=eq.im&order=id.asc&limit=' + PAGE + (last ? '&id=gt.' + encodeURIComponent(last) : ''));
+      if (!rows.length) break;
+      rows.forEach(r => { n++; bytes += (r.data && +r.data.bytes) || 0; }); last = rows[rows.length - 1].id;
+      if (rows.length < PAGE) break;
+    }
+    const bk = await getRows('select=data&kind=eq.bk&id=eq.bank'), bd = bk && bk[0] && bk[0].data;
+    let bank = (bd && +bd.bytes) || 0;
+    if (bd && !bank && bd.sig === Mo.bankSig()) bank = new Blob([JSON.stringify(Mo.baseBank())]).size;
+    const mb = x => (x / 1048576).toFixed(1) + ' MB';
+    return 'About ' + mb(bytes + bank) + ' of files: ' + (bd ? 'the question bank (' + (bank ? mb(bank) : 'size not recorded') + ')' : 'no question bank yet') + ' and ' + n + ' picture' + (n === 1 ? '' : 's') + ' (' + mb(bytes) + '). The free Supabase plan allows 1 GB of files (December 2026).';
+  });
+  if (tableOk) await step('This device', async () => { await tally(); const n = state.pending; return n + ' change' + (n === 1 ? '' : 's') + ' waiting to be sent' + (state.held ? '; ' + state.held + ' file' + (state.held === 1 ? '' : 's') + ' kept on this device because the cloud did not take ' + (state.held === 1 ? 'it' : 'them') + (state.heldWhy ? ' (' + state.heldWhy + ')' : '') : ''); });
   return steps;
 }
 
@@ -1952,7 +2059,11 @@ function fillImages(rootEl) {
     if (img.getAttribute('src')) return;
     Mo.imageURL(img.dataset.img).then(u => {
       if (u) img.src = u;
-      else { const d = document.createElement('div'); d.className = 'noimg'; d.textContent = 'Picture not loaded yet: ' + img.dataset.img; img.replaceWith(d); }
+      else {
+        const d = document.createElement('div'), n = img.dataset.img; d.className = 'noimg';
+        d.textContent = 'Picture not on this device yet: ' + n + (n.indexOf('u-') === 0 ? ' (it arrives with the next sync)' : ' - load the picture file ' + (n.indexOf('fig-') === 0 ? 'qbank-images-sheets.json' : 'qbank-images.json') + ' in Data.');
+        img.replaceWith(d);
+      }
     }).catch(() => {});
   });
 }
@@ -2048,7 +2159,7 @@ function scopeTree(counts) {
 }
 function viewHome() {
   if (!M.items.size) {
-    return '<div class="empty"><h3>No question bank on this device yet</h3><p>Open <b>Data</b>, then either load your question bank file (qbank.json), or sign in to cloud sync to receive the bank and your progress from another device.</p>' +
+    return '<div class="empty"><h3>No question bank on this device yet</h3><p>Open <b>Data</b>, then either load your question bank file (qbank.json) with its two picture files, or sign in to cloud sync to receive the bank and your progress from another device.</p>' +
       '<button class="btn primary" data-act="go" data-tab="data">Open Data</button></div>';
   }
   const p = pickState(), now = Date.now(), ctx = Mo.ctx(), s = C.summarize(ctx, now), cardsNow = s.cards.due + s.cards.fresh;
@@ -2154,10 +2265,18 @@ function qBody(it, v) {
   }
   return h + '</div>';
 }
+/* the free text of a sheet. A picture stays together with its caption (the line above it) and its "Source :" line (below). */
+function bodyHtml(body) {
+  return String(body || '').split(/\n{2,}/).map(block => {
+    const lines = block.split('\n').filter(l => l.trim());
+    if (!new RegExp(C.IMG_TOKEN).test(block)) return '<div class="para">' + lines.map(l => /^Source\s?:/.test(l) ? '<span class="figsrc">' + fmt(l) + '</span>' : fmt(l)).join('<br>') + '</div>';
+    return '<div class="fig">' + lines.map(l => new RegExp('^' + C.IMG_TOKEN + '$').test(l.trim()) ? fmt(l.trim()) : '<div class="' + (/^Source\s?:/.test(l) ? 'figsrc' : 'figcap') + '">' + fmt(l) + '</div>').join('') + '</div>';
+  }).join('');
+}
 function topicHtml(t) {
   const src = (t.sources || []).map(s => (/^https?:\/\//i.test(s.url) ? '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.title) + '</a>' : esc(s.title))).join(' - ');
   return '<div class="topic"><h4>' + esc(t.title) + '</h4>' + (t.points.length ? '<ul>' + t.points.map(p => '<li>' + fmt(p) + '</li>').join('') + '</ul>' : '') +
-    (t.body ? '<div class="sec-b">' + fmt(t.body) + '</div>' : '') + imgsHtml(t.images) + (src ? '<div class="tiny muted" style="margin-top:6px">Sources: ' + src + '</div>' : '') + '</div>';
+    (t.body ? '<div class="sec-b tbody">' + bodyHtml(t.body) + '</div>' : '') + imgsHtml(t.images) + (src ? '<div class="tiny muted" style="margin-top:6px">Sources: ' + src + '</div>' : '') + '</div>';
 }
 /* everything shown under an answered question */
 function afterHtml(it, openMore) {
@@ -2679,7 +2798,10 @@ function cloudHtml() {
     const word = st.status === 'syncing' ? 'Syncing...' + (st.progress ? ' ' + esc(st.progress) : '') : esc(st.message);
     return '<dl class="kv"><dt>Account</dt><dd>' + esc(i.email) + '</dd><dt>Project</dt><dd>' + esc(i.url.replace(/^https?:\/\//, '')) + '</dd>' +
       '<dt>State</dt><dd id="syState"' + (st.status === 'error' ? ' style="color:#b91c1c"' : '') + '>' + word + '</dd><dt>Last sync</dt><dd>' + esc(when(i.last)) + '</dd>' +
-      '<dt>Waiting to be sent</dt><dd>' + plural(st.pending, 'change') + '</dd></dl><div class="divider"></div>' +
+      '<dt>Waiting to be sent</dt><dd>' + plural(st.pending, 'change') + '</dd>' +
+      (st.held ? '<dt>Kept on this device</dt><dd>' + plural(st.held, 'file') + ' the cloud did not take' + (st.heldWhy ? ' (' + esc(st.heldWhy) + ')' : '') + '. Load the same picture or bank file on your other devices; "Sync now" tries again.</dd>' : '') + '</dl>' +
+      '<label class="chk" style="margin-top:10px"><input type="checkbox" data-chg="cloud-pics"' + (M.cfg.cloudPics !== false ? ' checked' : '') + '> Keep the bank\'s pictures in the cloud too</label>' +
+      '<p class="tiny muted" style="margin:4px 0 0">On: a new device gets the pictures by signing in. Off: they are no longer sent, and each device loads the picture files itself (to save space in the project). Pictures you paste yourself always sync.</p><div class="divider"></div>' +
       '<div class="row"><button class="btn primary" data-act="sy-now"' + (st.status === 'syncing' ? ' disabled' : '') + '>Sync now</button><button class="btn" data-act="sy-check">Check connection</button><button class="btn" data-act="sy-out">Sign out</button></div>' +
       '<p class="tiny muted" style="margin:10px 0 0">Syncing happens by itself when the app opens, after you study and when the connection comes back. Everything is also kept on this device, so the app works with no connection.</p>';
   }
@@ -2693,7 +2815,7 @@ function cloudHtml() {
 }
 function liveCloud() { const el = $('#cloudBody'); if (el && Sy.info().signedIn && !$('#modalBg')) el.innerHTML = cloudHtml(); }
 function viewData() {
-  const cfg = M.cfg, b = M.bank;
+  const cfg = M.cfg, b = M.bank, missPics = Mo.missingSheetPictures();
   let nq = 0, nk = 0, nc = 0, hold = 0, edited = 0, own = 0;
   M.items.forEach(it => { if (it._deleted) return; if (it.type === 'card') nc++; else { nq++; if (it.type === 'kprim') nk++; } if (it._hold) hold++; if (it._own) own++; else if (it._edited) edited++; });
   const num = (idn, label, v, min, max) => '<div class="field"><label>' + label + '</label><input type="number" id="' + idn + '" value="' + v + '" min="' + min + '" max="' + max + '"></div>';
@@ -2706,12 +2828,12 @@ function viewData() {
     '<div class="card pad"><h3>1. Program</h3><dl class="kv"><dt>Version</dt><dd>' + esc(window.RECALL_BUILD || 'development') + '</dd><dt>Running as</dt><dd>' + where + '</dd><dt>Saving</dt><dd>' +
       (window.Store.status.persistent ? 'On this device, after every answer' : '<b style="color:#b91c1c">Not saving: this browser gives the page no storage. Save a progress file before closing.</b>') + '</dd></dl></div>' +
     '<div class="card pad"><h3>2. Question bank</h3>' + (b ? '<dl class="kv"><dt>Title</dt><dd>' + esc(b.title || b.bank_id) + '</dd><dt>Version</dt><dd>' + b.bank_rev + '</dd>' +
-        '<dt>Questions</dt><dd>' + nq + ' (' + nk + ' K-prim)' + (hold ? ' - ' + hold + ' waiting for their picture' : '') + '</dd><dt>Pictures</dt><dd>' + M.images.size + '</dd><dt>Topic sheets</dt><dd>' + Array.from(M.topics.values()).filter(t => !t._deleted).length + '</dd>' +
+        '<dt>Questions</dt><dd>' + nq + ' (' + nk + ' K-prim)' + (hold ? ' - ' + hold + ' waiting for their picture' : '') + '</dd><dt>Pictures</dt><dd>' + M.images.size + ' on this device' + (missPics ? ' - <b>' + missPics + ' of the topic sheets missing</b>: load qbank-images-sheets.json' : '') + (hold ? ' - load qbank-images.json for the picture questions' : '') + '</dd><dt>Topic sheets</dt><dd>' + Array.from(M.topics.values()).filter(t => !t._deleted).length + '</dd>' +
         '<dt>My cards</dt><dd>' + nc + '</dd><dt>My changes</dt><dd>' + plural(edited, 'question') + ' edited, ' + own + ' of my own</dd></dl>'
-      : '<p class="muted">No bank on this device yet. Load qbank.json (and the picture file qbank-images.json), or sign in to cloud sync above.</p>') +
+      : '<p class="muted">No bank on this device yet. Load qbank.json together with the two picture files (qbank-images.json for the questions, qbank-images-sheets.json for the topic sheets): all three can be selected at once. Or sign in to cloud sync above.</p>') +
       '<div class="divider"></div><div class="row">' + loader('Load a bank or picture file', !b) +
       '<button class="btn" data-act="exp-edits"' + (M.edits.size ? '' : ' disabled') + '>Export my changes</button><button class="btn" data-act="exp-bank"' + (M.items.size ? '' : ' disabled') + '>Export the whole bank</button></div>' +
-      '<p class="tiny muted" style="margin:10px 0 0">A bank file adds or updates questions and topic sheets; it is checked completely before anything is stored, and if one record is wrong nothing is changed. Picture files (a picture pack, or loose pictures matched by file name) can be loaded at any time. "Export my changes" is the small file to send when your edits should be built into the next version of the bank.</p></div>' +
+      '<p class="tiny muted" style="margin:10px 0 0">A bank file adds or updates questions and topic sheets; it is checked completely before anything is stored, and if one record is wrong nothing is changed. A newer bank is loaded the same way, over the one you study: your answers, flags, cards and edits stay, and with cloud sync on the other devices receive it by themselves. Picture files (qbank-images.json for the questions, qbank-images-sheets.json for the topic sheets, or loose pictures matched by file name) can be loaded at any time, before or after the bank, on every device. "Export my changes" is the small file to send when your edits should be built into the next version of the bank.</p></div>' +
     '<div class="card pad"><h3>3. My progress</h3><dl class="kv"><dt>Answers recorded</dt><dd>' + M.events.length + '</dd></dl>' +
       '<div class="divider"></div><div class="row"><button class="btn primary" data-act="backup">Save my progress file</button>' + loader('Load a progress file', false) + '<button class="btn" data-act="rebuild">Recompute the schedule</button><button class="btn danger" data-act="reset-all">Erase all progress</button></div>' +
       '<p class="tiny muted" style="margin:10px 0 0">The progress file holds your answers, your mistake log, flags, edits, cards, settings and the pictures you pasted (not the bank). Loading it on any device adds what is missing there. With cloud sync on you do not need it day to day; keep one from time to time as a spare copy.</p></div>' +
@@ -2731,7 +2853,8 @@ function syncReport(res) {
   if (res.pushed) bits.push(plural(res.pushed, 'record') + ' sent');
   if (res.picturesUp) bits.push(plural(res.picturesUp, 'picture') + ' sent');
   if (res.bank.indexOf('sent') >= 0) bits.push('question bank sent');
-  toast(bits.length ? 'Synced: ' + bits.join(', ') + '.' : 'Synced: everything was already in step.');
+  const warn = (res.warn || []).length ? ' But ' + res.warn.join('; ') + '.' : '';
+  toast((bits.length ? 'Synced: ' + bits.join(', ') + '.' : warn ? 'Synced.' : 'Synced: everything was already in step.') + warn);
 }
 async function syncForm(fn, label) {
   const v = idn => ($('#' + idn) || {}).value || '';
@@ -2751,7 +2874,12 @@ ACT['sy-out'] = async () => {
   if (!(await confirmBox('Sign out of cloud sync on this device? Everything stays on this device; it just stops being sent and received until you sign in again.', 'Sign out'))) return;
   await Sy.signOut(); toast('Signed out.'); render();
 };
-ACT['sy-now'] = async () => { const res = await Sy.now(); render(); syncReport(res); };
+ACT['sy-now'] = async () => { const res = await Sy.now({ retry: true }); render(); syncReport(res); };
+CHG['cloud-pics'] = async el => {
+  const on = el.checked; await Mo.setCfg({ cloudPics: on });
+  toast(on ? 'The bank\'s pictures will be kept in the cloud: sending what is missing there...' : 'The bank\'s pictures stay out of the cloud from now on. Load the picture files on each device.');
+  const res = await Sy.now(on ? { full: true, retry: true } : {}); render(); if (on) syncReport(res);
+};
 ACT['sy-check'] = async () => {
   toast('Checking...');
   const steps = await Sy.check();
@@ -2783,7 +2911,7 @@ function describeLoad(name, r) {
   let t = '';
   if (r.kind === 'bank') t = 'Database version ' + r.bank_rev + '. Questions: ' + r.items.added + ' added, ' + r.items.updated + ' updated, ' + r.items.same + ' unchanged' + (r.items.older ? ', ' + r.items.older + ' older than yours (ignored)' : '') +
     '. Topic sheets: ' + r.topics.added + ' added, ' + r.topics.updated + ' updated.' + (r.retired ? ' ' + plural(r.retired, 'question') + ' withdrawn.' : '') + (r.editsCleared ? ' ' + plural(r.editsCleared, 'edit') + ' of yours now match the bank and were cleared.' : '') + ' Your progress and edits were not touched.';
-  else if (r.kind === 'images') t = plural(r.added, 'picture') + ' stored. ' + plural(r.released, 'question') + ' now ready for study.';
+  else if (r.kind === 'images') t = plural(r.added, 'picture') + ' stored' + (r.same ? ' (' + r.same + ' more were already on this device and were left as they are)' : '') + '.' + (r.released ? ' ' + plural(r.released, 'question') + ' now ready for study.' : '');
   else if (r.kind === 'edits') t = plural(r.taken, 'change') + ' taken of ' + r.total + (r.skipped ? ' (' + r.skipped + ' invalid, skipped)' : '') + (r.pictures ? ', with ' + plural(r.pictures, 'picture') : '') + '.';
   else if (r.kind === 'backup') t = plural(r.eventsAdded, 'answer') + ' added of ' + r.eventsInFile + ' in the file; ' + plural(r.editsTaken, 'edit') + ' and ' + plural(r.flagsTaken, 'flag') + ' taken' + (r.pictures ? ', with ' + plural(r.pictures, 'picture') : '') + '. Schedule recomputed.';
   return '<div class="okbox">' + head + esc(t) + '</div>';
@@ -2867,11 +2995,13 @@ async function nearbyFiles() {
   if (!/^https?:$/.test(location.protocol)) return;
   const near = Object.assign({}, M.ui.near || {});
   if (M.bank && !Object.keys(near).length) return;          /* the bank came another way (a loaded file, or the cloud): do not go looking */
-  for (const name of ['qbank.json', 'qbank-images.json']) {
+  for (const name of ['qbank.json', 'qbank-images.json', 'qbank-images-sheets.json']) {
     try {
       /* a picture pack that is not there is looked for once per version of the bank file, not at every opening */
       const gone = 'absent|' + (near['qbank.json'] || '');
       if (name !== 'qbank.json' && near[name] === gone) continue;
+      /* the picture file of the topic sheets is only looked for when sheets are waiting for pictures (or to see whether a file loaded before has changed) */
+      if (name === 'qbank-images-sheets.json' && !near[name] && !Mo.missingSheetPictures()) continue;
       const h = await fetch(name, { method: 'HEAD', cache: 'no-store' });
       if (!h.ok) { if (name === 'qbank.json') break;                /* no bank file here: do not look for its picture pack either */
         if (h.status === 404) { near[name] = gone; await Mo.saveUi({ near }); } continue; }
@@ -2889,7 +3019,7 @@ async function nearbyFiles() {
   }
   safeRender();
 }
-window.RecallUI = { U, render, startSession };
+window.RecallUI = { U, render, startSession, topicHtml, fillImages };
 })();
 
 </script>
